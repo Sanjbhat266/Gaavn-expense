@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<meta name="app-version" content="42">
-<title>Gaavn Fresh - Expense Tracker</title>
+<meta name="app-version" content="44">
+<title>Gaavn Fresh - Expense Tracker v44</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 
@@ -172,7 +172,7 @@ datalist{display:none;}
   <div class="topbar">
     <div class="topbar-title" id="topbar-title">Expenses</div>
     <div class="topbar-right">
-      <span id="sync-chip" onclick="cloudSync(false)" title="Tap to sync" style="font-size:11px;color:var(--cream);opacity:0.85;font-weight:700;margin-right:8px;cursor:pointer;">&#9729;</span><span style="font-size:11px;color:var(--cream);opacity:0.6;font-weight:600;margin-right:2px;">v42</span>
+      <span id="sync-chip" onclick="cloudSync(false)" title="Tap to sync" style="font-size:11px;color:var(--cream);opacity:0.85;font-weight:700;margin-right:8px;cursor:pointer;">&#9729;</span><span style="font-size:11px;color:var(--cream);opacity:0.6;font-weight:600;margin-right:2px;" id="build-stamp">v44</span>
       <button class="icon-btn" id="btn-add-exp" onclick="showAddExpense()">+ Add</button>
     </div>
   </div>
@@ -1191,7 +1191,7 @@ function syncStatusHTML(){
    incognito had v33). The app now asks the server what the current version
    is and offers a one-tap, cache-busting reload.
    ══════════════════════════════════════════════════════════════════════ */
-var APP_VERSION=42, _remoteVersion=null;
+var APP_VERSION=44, _remoteVersion=null;
 
 async function checkForUpdate(silent){
   try{
@@ -1611,6 +1611,7 @@ function showAddExpense(){
   document.getElementById('exp-edit-id').value='';
   document.getElementById('exp-party').value='';
   document.getElementById('exp-category').value='';
+  populateCatDropdown();                          // v43: drop a history category left from editing an old expense
   document.getElementById('exp-item').value='';
   document.getElementById('exp-date').value=todayStr();
   document.getElementById('exp-state').value='Maharashtra';
@@ -1637,7 +1638,7 @@ function showEditExpense(id){
   document.getElementById('exp-modal-title').textContent='Edit Expense';
   document.getElementById('exp-edit-id').value=id;
   document.getElementById('exp-party').value=e.party||'';
-  document.getElementById('exp-category').value=e.category||'';
+  catSetValue('exp-category',e.category||'');   // v43: keeps a history category on an old expense
   onCategoryChange();
   document.getElementById('exp-item').value=e.item||'';
   document.getElementById('exp-date').value=e.date||todayStr();
@@ -1878,15 +1879,27 @@ function onCategoryChange(){
   document.getElementById('item-list').innerHTML=items.map(function(i){return '<option value="'+i.replace(/"/g,'&quot;')+'">';}).join('');
 }
 
+/* v43: the "COGS-… (PRE-TRACKER)" categories exist only for the months before
+   the Production Tracker (history loaded from the CA ledger). They are no longer
+   offered for a NEW expense or a new item; Reports and Settings still list them,
+   and an old expense that already has one keeps it when opened or edited. */
+function isHistCat(c){ return /\(PRE-TRACKER\)\s*$/i.test(String(c||'')); }
+function catOpts(keep){ return S.cats.filter(function(c){ return !isHistCat(c) || c===keep; }).map(function(c){return '<option value="'+c+'">'+c+'</option>';}).join(''); }
+function catSetValue(id,val){
+  var sel=document.getElementById(id); if(!sel)return;
+  val=val||'';
+  if(val && ![].some.call(sel.options,function(o){return o.value===val;})){ var o=document.createElement('option'); o.value=val; o.textContent=val; sel.appendChild(o); }
+  sel.value=val;
+}
 function populateCatDropdown(){
   var opts=S.cats.map(function(c){return '<option value="'+c+'">'+c+'</option>';}).join('');
   // Preserve current selections before rebuilding innerHTML
   var sel=document.getElementById('exp-category');
-  if(sel){var prev=sel.value;sel.innerHTML='<option value="">Select category...</option>'+opts;if(prev)sel.value=prev;}
+  if(sel){var prev=sel.value;sel.innerHTML='<option value="">Select category...</option>'+catOpts(prev);if(prev)sel.value=prev;}
   var r=document.getElementById('rpt-cat');
   if(r){var prevR=r.value;r.innerHTML='<option value="">All Categories</option>'+opts;if(prevR)r.value=prevR;}
   var ic=document.getElementById('new-item-cat');
-  if(ic){var prevI=ic.value;ic.innerHTML='<option value="">Select category...</option>'+opts;if(prevI)ic.value=prevI;}
+  if(ic){var prevI=ic.value;ic.innerHTML='<option value="">Select category...</option>'+catOpts(prevI);if(prevI)ic.value=prevI;}
   var sf=document.getElementById('settings-item-cat-filter');
   if(sf){var prevS=sf.value;sf.innerHTML='<option value="">All Categories</option>'+opts;if(prevS)sf.value=prevS;}
 }
@@ -1901,24 +1914,55 @@ function populatePartyDL(){
   // Legacy — now using custom dropdown, nothing needed here
 }
 
+/* v43: PARTY SUGGESTIONS
+   v42 listed every name containing the letters typed, A→Z, and the box shows
+   five at a time — typing "Shub" gave Cng Shubham, Karagir Shubham, Mrs
+   Shubhangi P, Salary Driver Shubham, Salary Shubham, and "Shubham Driver"
+   was below the fold. Most of those names came from the CA ledger history,
+   where the "party" is really a bank narration.
+   Now:
+     · names that occur ONLY in imported history rows (IDs starting CA) are not
+       suggested — they stay on those old records, untouched;
+     · a name that STARTS with what you type comes first, then a word inside
+       the name that starts with it, then anything else containing it;
+     · within each group, the parties you use most in the app come first,
+       then the most recent.
+   A party added in Settings but never used yet is still suggested. */
+function partyStats(){
+  var st={};
+  S.expenses.forEach(function(e){
+    var nm=(e.party||'').trim(); if(!nm)return;
+    var k=nm.toLowerCase(), x=st[k]||(st[k]={name:nm,app:0,imp:0,last:''});
+    if(/^CA\d/.test(String(e.id||''))) x.imp++; else { x.app++; if(String(e.date||'')>x.last){ x.last=String(e.date||''); x.name=nm; } }
+  });
+  return st;
+}
+function partyMatchRank(name,f){
+  var n=(name||'').toLowerCase();
+  if(!f)return 0;
+  if(n.indexOf(f)===0)return 0;
+  if(n.split(/[^a-z0-9]+/).some(function(w){return w.indexOf(f)===0;}))return 1;
+  return n.indexOf(f)>=0?2:-1;
+}
+function partyCandidates(filter){
+  var f=(filter||'').toLowerCase().trim(), st=partyStats(), seen={}, out=[];
+  var add=function(p){
+    var nm=(p.name||'').trim(); if(!nm)return;
+    var k=nm.toLowerCase(); if(seen[k])return; seen[k]=1;
+    var s0=st[k]||{app:0,imp:0,last:''};
+    if(!s0.app && s0.imp)return;                    // only in imported history — not suggested
+    var r=partyMatchRank(nm,f); if(r<0)return;
+    out.push({name:s0.app?(st[k].name||nm):nm,gst:p.gst||'',phone:p.phone||'',rank:r,app:s0.app,last:s0.last});
+  };
+  S.parties.forEach(add);
+  Object.keys(st).forEach(function(k){ add({name:st[k].name}); });
+  out.sort(function(a,b){ return (a.rank-b.rank)||(b.app-a.app)||(b.last<a.last?-1:b.last>a.last?1:0)||a.name.localeCompare(b.name); });
+  return out.slice(0,30);
+}
 function showPartyDropdown(val){
   var dd=document.getElementById('party-dropdown');
   if(!dd) return;
-  var filter=(val||'').toLowerCase();
-  // Candidates = saved parties + any party seen in expenses (so imported
-  // customers are suggested even if they were never added as a party).
-  var cand=S.parties.slice();
-  var seen={};
-  cand.forEach(function(p){seen[(p.name||'').toLowerCase()]=true;});
-  S.expenses.forEach(function(e){
-    var nm=(e.party||'').trim();
-    if(nm && !seen[nm.toLowerCase()]){seen[nm.toLowerCase()]=true;cand.push({name:nm,gst:'',phone:''});}
-  });
-  var matches=cand.filter(function(p){
-    return !filter || (p.name||'').toLowerCase().indexOf(filter)>=0;
-  });
-  matches.sort(function(a,b){return (a.name||'').localeCompare(b.name||'');});
-  if(matches.length>30)matches=matches.slice(0,30);
+  var matches=partyCandidates(val);
   if(!matches.length){dd.style.display='none';return;}
   dd.innerHTML=matches.map(function(p){
     var details=[];
