@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<meta name="app-version" content="44">
-<title>Gaavn Fresh - Expense Tracker v44</title>
+<meta name="app-version" content="45">
+<title>Gaavn Fresh - Expense Tracker v45</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 
@@ -172,7 +172,7 @@ datalist{display:none;}
   <div class="topbar">
     <div class="topbar-title" id="topbar-title">Expenses</div>
     <div class="topbar-right">
-      <span id="sync-chip" onclick="cloudSync(false)" title="Tap to sync" style="font-size:11px;color:var(--cream);opacity:0.85;font-weight:700;margin-right:8px;cursor:pointer;">&#9729;</span><span style="font-size:11px;color:var(--cream);opacity:0.6;font-weight:600;margin-right:2px;" id="build-stamp">v44</span>
+      <span id="sync-chip" onclick="cloudSync(false)" title="Tap to sync" style="font-size:11px;color:var(--cream);opacity:0.85;font-weight:700;margin-right:8px;cursor:pointer;">&#9729;</span><span style="font-size:11px;color:var(--cream);opacity:0.6;font-weight:600;margin-right:2px;" id="build-stamp">v45</span>
       <button class="icon-btn" id="btn-add-exp" onclick="showAddExpense()">+ Add</button>
     </div>
   </div>
@@ -337,6 +337,7 @@ datalist{display:none;}
           <button class="btn btn-secondary btn-sm" onclick="ptRefreshMaterials(false)">&#8635; Refresh item list</button>
         </div>
         <div id="pt-url-msg" style="font-size:11px;margin-top:8px;"></div>
+        <div id="pt-queue-msg" style="font-size:11px;margin-top:6px;"></div>
       </div>
     </div>
     <div class="card" style="margin-bottom:10px;">
@@ -1036,6 +1037,7 @@ async function cloudPull(scope){
     if(changed){
       rec.matLines=ex.matLines||[];
       if(ex.advLinks)rec.advLinks=ex.advLinks; if(ex.advFor)rec.advFor=ex.advFor; if(ex.goods)rec.goods=ex.goods;
+      if(ex.advOrigCat!=null){ rec.advOrigCat=ex.advOrigCat; rec.advOrigItem=ex.advOrigItem; }   // v45
       rec.createdAt=ex.createdAt; rec.updatedAt=ex.updatedAt;
       S.expenses[S.expenses.indexOf(ex)]=rec;
       byId[id]=rec; fixed++;
@@ -1191,7 +1193,7 @@ function syncStatusHTML(){
    incognito had v33). The app now asks the server what the current version
    is and offers a one-tap, cache-busting reload.
    ══════════════════════════════════════════════════════════════════════ */
-var APP_VERSION=44, _remoteVersion=null;
+var APP_VERSION=45, _remoteVersion=null;
 
 async function checkForUpdate(silent){
   try{
@@ -1278,6 +1280,7 @@ function canSyncNow(){
 async function syncHeartbeat(){
   if(!canSyncNow())return;
   var now=Date.now();
+  if(typeof ptFlush==='function')ptFlush();   // v45: stock bills the tracker has not confirmed yet
 
   // 1. unsent rows: retry with backoff until the Sheet accepts them
   if(activeCount()){
@@ -1416,6 +1419,7 @@ function enterApp(role){
   renderDashboard();renderSettings();updateSyncChip();
   setTimeout(function(){cloudSync(true,'all');_lastFullPull=Date.now();_lastLitePull=Date.now();},600);
   setTimeout(function(){checkForUpdate(true);},2500); // and see if a newer build is live
+  setTimeout(function(){ if(typeof ptStartup==='function')ptStartup(); },4000);   // v45: tracker queue + item prices
   startSyncEngine();                                  // then keep it in sync by itself
   // Ensure the dashboard tab is visible — switchTab sets inline style.display
   // on inner screens which showOnlyScreen doesn't handle (it only toggles .active
@@ -1448,7 +1452,7 @@ function switchTab(tab){
   document.getElementById('btn-add-exp').style.display=tab==='dashboard'?'':'none';
   if(tab==='reports'){renderReports();syncNowIfStale(45000,recentMonths(3));}
   if(tab==='credit')ptLoadCreditors();
-  if(tab==='settings')renderSettings();
+  if(tab==='settings'){renderSettings(); if(typeof ptRenderQueueMsg==='function')ptRenderQueueMsg();}
 }
 
 function todayStr(){var d=new Date();return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());}
@@ -1625,7 +1629,7 @@ function showAddExpense(){
   var _ef=document.getElementById('exp-file'); if(_ef)_ef.value='';
   var _efs=document.getElementById('exp-file-status'); if(_efs)_efs.textContent='';
   setGstMode('none');
-  MAT.lines=[]; MAT.adv={}; MAT.totalManual=false; matOnCategory('');
+  MAT.lines=[]; MAT.adv={}; MAT.advShowAll=false; MAT.totalManual=false; matOnCategory('');
   populatePartyDL();
   openModal('modal-expense');
 }
@@ -1634,7 +1638,7 @@ function showEditExpense(id){
   var e=S.expenses.find(function(x){return x.id===id;});
   if(!e)return;
   closeModal('modal-view-exp');
-  MAT.lines=[]; MAT.adv={}; MAT.totalManual=true;   // v40: never touch the saved total while the form fills
+  MAT.lines=[]; MAT.adv={}; MAT.advShowAll=false; MAT.totalManual=true;   // v40: never touch the saved total while the form fills
   document.getElementById('exp-modal-title').textContent='Edit Expense';
   document.getElementById('exp-edit-id').value=id;
   document.getElementById('exp-party').value=e.party||'';
@@ -1657,7 +1661,7 @@ function showEditExpense(id){
     document.getElementById('gst-rate').value=e.gstRate||18;
     recalcAmounts();
   }
-  MAT.lines=(e.matLines||[]).map(function(L){return {itemId:L.itemId,qty:L.qty,rate:L.rate,amount:L.amount};});
+  MAT.lines=(e.matLines||[]).map(function(L){return {itemId:L.itemId,qty:L.qty,rate:L.rate,amount:L.amount,u:L.u||''};});   // v45: u = qty unit ('stock' = kg/L, '' = pack)
   MAT.adv={}; (e.advLinks||[]).forEach(function(a){ MAT.adv[a.id]=matNum(a.amt); });
   var _ls=MAT.lines.reduce(function(t,L){return t+matNum(L.amount);},0);
   MAT.totalManual = !(_ls>0) || Math.abs(matNum(e.total)-(_ls-matAdvSum()))>0.5;
@@ -1694,6 +1698,8 @@ function saveExpense(){
   if(!date){_savingExpense=false;showToast('Select a date');return;}
   if(!total){_savingExpense=false;showToast('Enter total amount');return;}
   if(!payMethodId){_savingExpense=false;showToast('Select a payment method');document.getElementById('exp-paymethod').focus();return;}
+  // v45: a stock line priced far from what this item normally costs (10 bags typed for 10 kg) — ask before it reaches COGS
+  if(matIsMaterialCat(category) && typeof matPriceCheckOk==='function' && !matPriceCheckOk()){_savingExpense=false;return;}
 
   // ── Duplicate detection ────────────────────────────────────────────
   // Only check for NEW expenses (not edits)
@@ -1774,7 +1780,7 @@ function saveExpense(){
 function deleteExpense(id){
   if(!confirm('Delete this expense?'))return;
   var _gone=S.expenses.find(function(x){return x.id===id;});
-  if(_gone && (_gone.matLines||[]).length) ptPost('PURCHASE_BILL_DELETE',{id:id});
+  if(_gone && (_gone.matLines||[]).length) ptQueue('PURCHASE_BILL_DELETE',{id:id});   // v45: retried until the tracker confirms
   if(_gone) matUnlinkBill(id);                  // v40: its advances become free again
   if(_gone && _gone.advFor){ var _b=S.expenses.find(function(x){return x.id===_gone.advFor;});
     if(_b){ _b.advLinks=(_b.advLinks||[]).filter(function(a){return a.id!==id;}); setTimeout(function(){ showToast('That was an advance for the '+_b.date+' '+_b.party+' bill — open that bill and re-save it'); },1800); } }
@@ -4023,7 +4029,118 @@ var LS_PT_URL='gf_pt_url', LS_PT_MAT='gf_pt_materials', LS_PT_MAT_AT='gf_pt_mat_
    touch inventory. */
 var MAT_CATS=['RAW MATERIAL','PACKING MATERIALS','CONSUMABLES'];
 
-var MAT={lines:[], materials:[], creditors:[], payParty:null, payBills:[], adv:{}, totalManual:false};
+var MAT={lines:[], materials:[], creditors:[], payParty:null, payBills:[], adv:{}, advShowAll:false, totalManual:false};
+var LS_PT_RATES='gf_pt_mat_rates', LS_PT_OUTBOX='gf_pt_outbox';
+
+/* ══════════════════════════════════════════════════════════════════════
+   v45 — STOCK BILLS REACH THE TRACKER, OR SAY THEY HAVE NOT
+   v44 sent each bill once. A dropped connection, or a Google sign-in page
+   instead of data, was reported as "Stock updated" and never sent again.
+   Now every bill (and every bill delete) waits in its own queue on this
+   device until the tracker answers {status:'ok'}; it is retried on app
+   entry and with the background sync. The tracker replaces a bill by its
+   ID, so sending one twice cannot double the stock.
+   ══════════════════════════════════════════════════════════════════════ */
+function ptOutbox(){ return jparse(lsGetRaw(LS_PT_OUTBOX,'[]'),[]); }
+function ptOutboxSave(a){ lsSet(LS_PT_OUTBOX,JSON.stringify(a)); ptRenderQueueMsg(); }
+function ptRenderQueueMsg(){
+  var el=document.getElementById('pt-queue-msg'); if(!el) return;
+  var q=ptOutbox();
+  el.innerHTML = q.length
+    ? '<span style="color:#E65100;">&#9203; '+q.length+' stock bill update(s) waiting for the tracker'+(q[0].err?' &mdash; last try: '+q[0].err:'')+'.</span> <a href="#" onclick="ptFlush(true);return false;">Send now</a>'
+    : '';
+}
+function ptPostChecked(type,data){
+  var u=ptUrl();
+  if(!u) return Promise.reject(new Error('no tracker URL'));
+  return fetch(u+'?payload='+encodeURIComponent(JSON.stringify({type:type,data:data})),{cache:'no-store'})
+    .then(function(r){ return r.text().then(function(t){
+      if(!r.ok) throw new Error('tracker answered '+r.status);
+      var j=null; try{ j=JSON.parse(t); }catch(e){}
+      if(j){ if(j.error||j.status==='error') throw new Error('tracker said: '+(j.error||j.message||'error')); return j; }
+      if(String(t).trim().toLowerCase()==='ok') return {status:'ok'};
+      throw new Error('tracker sent a web page instead of data');
+    }); });
+}
+/* One entry per bill ID: the latest action (save or delete) replaces an older one. */
+function ptQueue(type,data){
+  var key=String(data&&data.id||'');
+  var q=ptOutbox().filter(function(o){ return o.key!==key; });
+  q.push({key:key,type:type,data:data,at:Date.now(),tries:0});
+  ptOutboxSave(q);
+  return ptFlush(true).then(function(){ return !ptOutbox().some(function(o){ return o.key===key; }); });
+}
+var _ptFlushing=false, _ptNextTry=0;
+function ptFlush(force){
+  if(_ptFlushing||!ptUrl()) return Promise.resolve(0);
+  if(!force && Date.now()<_ptNextTry) return Promise.resolve(0);
+  var q=ptOutbox(); if(!q.length) return Promise.resolve(0);
+  _ptFlushing=true; var sent=0;
+  var step=function(i){
+    if(i>=q.length) return Promise.resolve();
+    var op=q[i];
+    return ptPostChecked(op.type,op.data).then(function(){
+      sent++;
+      var a=ptOutbox().filter(function(o){ return !(o.key===op.key && o.at===op.at); });   // a newer version queued meanwhile stays
+      ptOutboxSave(a);
+    }).catch(function(e){
+      var a=ptOutbox(); a.forEach(function(o){ if(o.key===op.key && o.at===op.at){ o.tries=(o.tries||0)+1; o.err=(e&&e.message)||'no connection'; } });
+      ptOutboxSave(a);
+    }).then(function(){ return step(i+1); });
+  };
+  return step(0).then(function(){
+    _ptFlushing=false;
+    _ptNextTry = ptOutbox().length ? Date.now()+120000 : 0;   // failures: try again in 2 min
+    return sent;
+  });
+}
+function ptStartup(){
+  if(!ptUrl()) return;
+  ptFlush(true);
+  var at=Date.parse(localStorage.getItem(LS_PT_MAT_AT)||'')||0;
+  if((Date.now()-at>6*3600000 || !lsGetRaw(LS_PT_RATES,'')) && !modalOpen()) ptRefreshMaterials(true);   // fresh item list + prices
+}
+
+/* ── v45: quantity unit + price check ─────────────────────────────────
+   The item list states sugar per BAG of 50 kg. Typing "10" and "₹61" — the
+   kg and the per-kg price off a shop bill — put 500 kg at ₹1.22/kg into
+   stock and COGS. Each line can now be entered in bags OR in kg, and a
+   price far from what the item normally costs is flagged before saving. */
+function matPer(L,m){ m=m||matFind(L.itemId)||{}; return L.u==='stock' ? 1 : (matNum(m.perPack)||1); }
+function matRefRate(itemId){
+  if(!itemId) return null;
+  var editId=(document.getElementById('exp-edit-id')||{}).value||'', best=null;
+  (S.expenses||[]).forEach(function(e){
+    if(e.id===editId) return;
+    (e.matLines||[]).forEach(function(L){
+      if(L.itemId!==itemId) return;
+      var m=matFind(itemId)||{}, q=matNum(L.qty)*matPer(L,m), a=matNum(L.amount);
+      if(q>0&&a>0&&(!best||String(e.date||'')>best.date)) best={rate:a/q,date:String(e.date||''),src:'your last bill ('+e.date+')'};
+    });
+  });
+  if(best) return best;
+  var pr=jparse(lsGetRaw(LS_PT_RATES,'{}'),{})[itemId];
+  if(pr&&matNum(pr.rate)>0) return {rate:matNum(pr.rate),src:'the tracker average'};
+  return null;
+}
+function matPriceIssue(L){
+  var m=matFind(L.itemId); if(!m) return null;
+  var q=matNum(L.qty)*matPer(L,m), a=matNum(L.amount);
+  if(!(q>0&&a>0)) return null;
+  var ref=matRefRate(L.itemId); if(!ref) return null;
+  var r=a/q, x=r/ref.rate;
+  if(x>=0.4&&x<=2.5) return null;
+  var per=matNum(m.perPack)||1, alt=null;
+  if(per!==1){ var r2 = L.u==='stock' ? a/(matNum(L.qty)*per) : a/matNum(L.qty); var x2=r2/ref.rate; if(x2>=0.4&&x2<=2.5) alt = L.u==='stock' ? (m.purchaseUnit||'pack') : (m.unit||'kg'); }
+  return {rate:r, ref:ref, unit:m.unit||'', alt:alt};
+}
+function matPriceCheckOk(){
+  var bad=[];
+  MAT.lines.forEach(function(L){ var p=matPriceIssue(L); if(p){ var m=matFind(L.itemId)||{}; bad.push((m.name||L.itemId)+': '+matMoney(p.rate)+'/'+p.unit+' (usually about '+matMoney(p.ref.rate)+'/'+p.unit+')'+(p.alt?' — did you mean '+L.qty+' '+p.alt+'?':'')); } });
+  if(!bad.length) return true;
+  return confirm('Check the price before this goes into stock and COGS:\n\n'+bad.join('\n')+'\n\nOK = save as entered.  Cancel = go back and fix it.');
+}
+function matSetUnit(i,u){ var L=MAT.lines[i]; if(!L) return; L.u=u; var q=matNum(L.qty),a=matNum(L.amount); if(q>0&&a>0) L.rate=Math.round(a/q*10000)/10000; matRenderLines(); }
 
 function ptUrl(){ return (localStorage.getItem(LS_PT_URL)||'').trim(); }
 function matIsMaterialCat(c){ return MAT_CATS.indexOf(String(c||'').toUpperCase())>=0; }
@@ -4067,6 +4184,7 @@ function ptRefreshMaterials(silent){
       localStorage.setItem(LS_PT_MAT_AT,new Date().toISOString());
       MAT.materials=list;
     }
+    if(j && j.purchased && typeof j.purchased==='object') lsSet(LS_PT_RATES,JSON.stringify(j.purchased));   // v45: tracker's average cost per kg/L, for the price check
     if(msg&&!silent) msg.innerHTML='<span style="color:var(--green);">'+list.length+' items loaded from the tracker.</span>';
     matRenderLines();
     return list;
@@ -4118,14 +4236,23 @@ function matRenderLines(){
 
   wrap.innerHTML=MAT.lines.map(function(L,i){
     var m=matFind(L.itemId);
-    var pu=m?(m.purchaseUnit||m.unit||''):'';
+    var pack=m?(m.purchaseUnit||m.unit||''):'';
+    var two=!!m && (matNum(m.perPack)||1)!==1;
+    var pu=(two && L.u==='stock') ? (m.unit||'') : pack;
     var hint=matHint(L);
+    var unitSel = two
+      ? '<div style="display:flex;gap:4px;margin-bottom:6px;font-size:11px;align-items:center;"><span style="color:var(--muted);">Qty in:</span>'
+        + ['','stock'].map(function(u){ var on=(L.u||'')===u, lab=u?(m.unit||'kg'):(pack+' of '+matNum(m.perPack)+' '+(m.unit||''));
+            return '<button type="button" onclick="matSetUnit('+i+',\''+u+'\')" style="border:1.5px solid '+(on?'#2D6A2D':'var(--border)')+';background:'+(on?'#2D6A2D':'#fff')+';color:'+(on?'#fff':'var(--ink)')+';border-radius:14px;padding:2px 10px;font-size:11px;font-weight:700;cursor:pointer;">'+lab+'</button>'; }).join('')
+        + '</div>'
+      : '';
     return ''
     +'<div style="border-top:1px dashed #cfe3d4;padding:8px 0;">'
       +'<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;">'
         +'<select class="form-input" style="flex:1;font-size:13px;padding:7px 8px;" onchange="matSet('+i+',\'itemId\',this.value)">'+opts(L.itemId)+'</select>'
         +'<button onclick="matDelLine('+i+')" style="background:none;border:none;color:var(--red);font-size:20px;line-height:1;cursor:pointer;padding:0 4px;">&times;</button>'
       +'</div>'
+      +unitSel
       +'<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">'
         +'<div><label style="font-size:10px;color:var(--muted);">Qty'+(pu?' ('+pu+')':'')+'</label>'
           +'<input type="number" inputmode="decimal" id="mat-q-'+i+'" class="form-input" style="font-size:13px;padding:7px 8px;" value="'+(L.qty===''?'':L.qty)+'" oninput="matSet('+i+',\'qty\',this.value)"></div>'
@@ -4145,14 +4272,17 @@ function matHint(L){
   var m=matFind(L.itemId);
   if(!m) return '';
   var pu=m.purchaseUnit||m.unit||'';
-  var per=matNum(m.perPack)||1;
+  var per=matPer(L,m), pack=matNum(m.perPack)||1;
   var stockQty=matNum(L.qty)*per;
   var amt=matNum(L.amount);
   if(stockQty>0){
+    var p=matPriceIssue(L);
     return '= <b>'+(Math.round(stockQty*1000)/1000)+' '+(m.unit||'')+'</b> into stock'
-         + (amt>0 ? ' at <b>'+matMoney(amt/stockQty)+'/'+(m.unit||'')+'</b> (ex-GST)' : '');
+         + (amt>0 ? ' at <b>'+matMoney(amt/stockQty)+'/'+(m.unit||'')+'</b> (ex-GST)' : '')
+         + (p ? '<div style="color:#C62828;font-weight:700;margin-top:3px;">&#9888; '+matMoney(p.rate)+'/'+p.unit+' is far from '+p.ref.src+' of '+matMoney(p.ref.rate)+'/'+p.unit+'.'
+               + (p.alt ? ' Is the quantity in '+p.alt+'? Tap <b>'+p.alt+'</b> above.' : ' Check the quantity and amount.')+'</div>' : '');
   }
-  return per!==1 ? '1 '+pu+' = '+per+' '+(m.unit||'') : '';
+  return pack!==1 ? '1 '+pu+' = '+pack+' '+(m.unit||'') : '';
 }
 
 /* v40: the box you are typing in is never rebuilt. v39 redrew every line on
@@ -4217,25 +4347,50 @@ function matAdvCands(){
     if(!(matNum(e.total)>0)) return false;
     var dd=(new Date(date)-new Date(e.date))/86400000;
     return dd>=0 && dd<=120;
-  }).sort(function(a,b){ return a.date<b.date?1:-1; }).slice(0,8);
+  }).sort(function(a,b){ return a.date<b.date?1:-1; }).slice(0,20);   // v45: 20 (was 8) — split into likely / other below
+}
+/* v45: an earlier payment LOOKS like an advance for these goods only if it was
+   filed as material, under this bill's category, or says "advance". v44 offered
+   every payment to the party — at a shop you buy from weekly (Zagade Bandhu),
+   ordinary consumables purchases sat one tap away from being subtracted from
+   the bill and re-filed. The rest are still there, behind "show other payments". */
+function matAdvLikely(e){
+  if(MAT.adv && MAT.adv[e.id]!=null) return true;
+  var cat=(document.getElementById('exp-category')||{}).value||'';
+  return matIsMaterialCat(e.category) || (!!cat && e.category===cat) || /advance|\badv\b/i.test((e.desc||'')+' '+(e.item||''));
 }
 function matAdvToggle(id,on){
   if(!MAT.adv) MAT.adv={};
   var e=S.expenses.find(function(x){ return x.id===id; });
-  if(on&&e) MAT.adv[id]=matNum(e.total); else delete MAT.adv[id];
+  if(on&&e){
+    var sum=MAT.lines.reduce(function(t,L){ return t+matNum(L.amount); },0);
+    var after=Math.max(0,sum-matAdvSum()-matNum(e.total));
+    var cat=(document.getElementById('exp-category')||{}).value||'';
+    var ok=confirm('Count the '+matMoney(e.total)+' paid to '+(e.party||'')+' on '+e.date+' as an ADVANCE for this bill?\n\n'
+      +'• This entry drops from '+matMoney(Math.max(0,sum-matAdvSum()))+' to '+matMoney(after)+'.\n'
+      +(cat && e.category!==cat ? '• That '+matMoney(e.total)+' entry is re-filed from '+e.category+' to '+cat+' (put back if you untick it).\n' : '')
+      +'\nOnly do this if that money was paid towards THESE goods.');
+    if(!ok){ matRenderAdv(); return; }
+    MAT.adv[id]=matNum(e.total);
+  } else delete MAT.adv[id];
   if(on) MAT.totalManual=false;
   matRecalc();
 }
+function matAdvShowAll(){ MAT.advShowAll=true; matRenderAdv(); }
 function matRenderAdv(){
   var box=document.getElementById('mat-adv');
   if(!box) return;
   var sum=MAT.lines.reduce(function(t,L){ return t+matNum(L.amount); },0);
   if(!(sum>0)){ box.innerHTML=''; return; }
-  var c=matAdvCands();
+  var all=matAdvCands();
+  var c=all.filter(matAdvLikely).slice(0,8), others=all.filter(function(e){ return !matAdvLikely(e); });   // v45
+  if(MAT.advShowAll) c=c.concat(others.slice(0,8));
   var party=((document.getElementById('exp-party')||{}).value||'').trim();
+  var more = (!MAT.advShowAll && others.length)
+    ? '<div style="font-size:11px;margin-top:4px;"><a href="#" onclick="matAdvShowAll();return false;" style="color:var(--muted);">Show '+others.length+' other payment(s) to '+(party||'this party')+' (ordinary purchases, not advances)</a></div>' : '';
   if(!c.length){
-    box.innerHTML='<div style="font-size:11px;color:var(--muted);line-height:1.5;">No earlier payment to '+(party||'this party')
-      +' found to adjust. If part of this bill is still unpaid, enter what you paid in <b>Amount Paid</b> — the rest shows as Balance Due.</div>';
+    box.innerHTML='<div style="font-size:11px;color:var(--muted);line-height:1.5;">No earlier advance to '+(party||'this party')
+      +' found to adjust. If part of this bill is still unpaid, enter what you paid in <b>Amount Paid</b> — the rest shows as Balance Due.</div>'+more;
     return;
   }
   box.innerHTML='<div style="font-size:11px;font-weight:700;color:#1A3A1F;margin-bottom:4px;">Advance paid earlier for these goods? Tick it so it counts towards this bill:</div>'
@@ -4246,7 +4401,8 @@ function matRenderAdv(){
           +'<input type="checkbox" id="mat-adv-'+e.id+'" '+(on?'checked':'')+' onchange="matAdvToggle(\''+e.id+'\',this.checked)">'
           +'<span><b>'+matMoney(e.total)+'</b> · '+e.date+' · '+(e.party||'')+(pm?' · '+pm.name:'')+(e.category?' · '+e.category:'')+'</span></label>';
       }).join('')
-    + '<div style="font-size:11px;color:var(--muted);margin-top:2px;">Only tick money that is <b>already entered</b> in the app. Unpaid amounts go in Amount Paid / Balance Due instead.</div>';
+    + '<div style="font-size:11px;color:var(--muted);margin-top:2px;">Only tick money that is <b>already entered</b> in the app. Unpaid amounts go in Amount Paid / Balance Due instead.</div>'
+    + more;
 }
 function matUseComputedTotal(){ MAT.totalManual=false; matRecalc(); }
 
@@ -4285,9 +4441,11 @@ function matLinkAdvances(obj){
     if(want[e.id]){
       var tag='[Advance for bill '+obj.date+' '+obj.party+' '+matMoney(obj.goods||obj.total)+']';
       if(e.advFor!==obj.id || (e.desc||'').indexOf(tag)<0){ e.advFor=obj.id; e.desc=advTag(e.desc,tag); ch=true; }
-      if(obj.category && e.category!==obj.category){ e.category=obj.category; if(obj.item) e.item=obj.item; ch=true; moved++; }
+      if(obj.category && e.category!==obj.category){
+        if(e.advOrigCat==null){ e.advOrigCat=e.category||''; e.advOrigItem=e.item||''; }   // v45: remembered, so unticking puts it back
+        e.category=obj.category; if(obj.item) e.item=obj.item; ch=true; moved++; }
     } else if(e.advFor===obj.id){
-      delete e.advFor; e.desc=advStrip(e.desc); ch=true;
+      delete e.advFor; e.desc=advStrip(e.desc); matAdvRestore(e); ch=true;
     }
     if(ch){ e.updatedAt=Date.now(); if(S.url) syncToSheet(e); }
   });
@@ -4296,8 +4454,15 @@ function matLinkAdvances(obj){
 }
 function matUnlinkBill(id){
   S.expenses.forEach(function(e){
-    if(e.advFor===id){ delete e.advFor; e.desc=advStrip(e.desc); e.updatedAt=Date.now(); if(S.url) syncToSheet(e); }
+    if(e.advFor===id){ delete e.advFor; e.desc=advStrip(e.desc); matAdvRestore(e); e.updatedAt=Date.now(); if(S.url) syncToSheet(e); }
   });
+}
+/* v45: an advance freed from its bill goes back to the category it had before. */
+function matAdvRestore(e){
+  if(e.advOrigCat==null) return;
+  if(e.advOrigCat) e.category=e.advOrigCat;
+  e.item=e.advOrigItem||'';
+  delete e.advOrigCat; delete e.advOrigItem;
 }
 
 /* ── after saving the expense ────────────────────────────────────────── */
@@ -4310,7 +4475,7 @@ function matAfterSave(obj,wasEdit){
        away from materials, or every item was removed. The bill has to be
        retired, or the sheet keeps goods that are not on any invoice any more
        and the supplier keeps a balance for an entry that no longer exists. */
-    if(wasEdit && ptUrl()) ptPost('PURCHASE_BILL_DELETE',{id:obj.id});
+    if(wasEdit && ptUrl()) ptQueue('PURCHASE_BILL_DELETE',{id:obj.id});   // v45: retried until confirmed
     return;
   }
   if(!ptUrl()){ showToast('Saved locally \u2014 set the Tracker URL in Settings to update stock'); return; }
@@ -4333,7 +4498,7 @@ function matAfterSave(obj,wasEdit){
     paidAtEntry:Math.round((matNum(obj.paid)+advSum)*100)/100, notes:obj.desc||obj.ref||'',
     lines:lines.map(function(L,i){
       var m=matFind(L.itemId)||{};
-      var per=matNum(m.perPack)||1;
+      var per=matPer(L,m);                                   // v45: bags x perPack, or kg as typed
       var stockQty=matNum(L.qty)*per;
       var net=Math.round(matNum(L.amount)*f*100)/100;
       return {
@@ -4346,11 +4511,11 @@ function matAfterSave(obj,wasEdit){
     })
   };
 
-  ptPost('PURCHASE_BILL',payload).then(function(){
+  /* v45: queued and confirmed \u2014 v44 reported success even when nothing arrived */
+  ptQueue('PURCHASE_BILL',payload).then(function(ok){
     var kg=payload.lines.reduce(function(t,L){ return t+L.qty; },0);
-    showToast('Stock updated \u2014 '+payload.lines.length+' item(s), '+(Math.round(kg*100)/100)+' units in');
-  }).catch(function(){
-    showToast('Saved. Stock update failed \u2014 it will retry when you re-save this entry');
+    showToast(ok ? 'Stock updated \u2014 '+payload.lines.length+' item(s), '+(Math.round(kg*100)/100)+' units in'
+                 : 'Saved. The tracker did not confirm the stock update \u2014 it will be re-sent automatically');
   });
 }
 
